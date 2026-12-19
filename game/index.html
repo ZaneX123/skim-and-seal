@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SKIM &amp; SEAL | Reactor trench</title>
+  <link rel="icon" href="data:,">
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; display: grid; place-items: center; height: 100dvh; background: #0b1018; overflow: hidden }
+    main { position: relative; width: min(100vw,160dvh); aspect-ratio: 8/5; isolation: isolate; user-select: none }
+    canvas { position: absolute; width: 100%; height: 100%; inset: 0 }
+    button { position: absolute; cursor: pointer; border: none; background: transparent; color: transparent }
+    main { touch-action: none }
+    #restart { right: 1%; top: 2%; width: 8%; height: 9% }
+    #replay { top: 59%; left: 38%; width: 24%; height: 10% }
+    #pause { right: 9%; top: 2%; width: 8%; height: 9% }
+    #mute { right: 17%; top: 2%; width: 9%; height: 9% }
+    #easy,#hard { top: 68%; width: 14%; height: 9% }
+    #easy {left: 66%} #hard {left:80%}
+    #start {left:66%;top:78%;width:28%;height:10%}
+    #menu {left:38%;top:71%;width:24%;height:8%}
+    #touch {position:absolute;inset:0;pointer-events:none}
+    #touch button {pointer-events:auto;bottom:3%;width:10%;height:14%;background:#101520bc;color:white;border:2px solid white;border-radius:15%;font:bold min(3.4vw,5.4vh) Arial;touch-action:none}
+    #touch button:active {background:#008caa}
+    @media (orientation:portrait) {
+      #touch button { bottom:-29%; height:24%; font-size:4vw }
+    }
+    button:focus-visible { outline: 2px solid cyan }
+  </style>
+</head>
+<body>
+<main aria-label="SKIM &amp; SEAL. Fly with WASD or arrows. Skim the red valve to seal it. R restarts.">
+  <canvas id="sky"></canvas>
+  <canvas id="world"></canvas>
+  <canvas id="overlay"></canvas>
+  <button id="restart" aria-label="Restart flight" title="Restart (R)"></button>
+  <button id="replay" hidden aria-label="Fly again"></button>
+  <button id="pause" aria-label="Pause or resume" title="Pause (P)"></button>
+  <button id="mute" aria-label="Toggle sound" title="Mute (M)"></button>
+  <button id="easy" aria-label="Easy"></button>
+  <button id="hard" aria-label="Hard"></button>
+  <button id="start" aria-label="Launch"></button>
+  <button id="menu" hidden aria-label="Select difficulty"></button>
+  <div id="touch" hidden></div>
+</main>
+<script src="renderer.js"></script>
+<script src="models.js"></script>
+<script src="trench.js"></script>
+<script src="game.js"></script>
+<script src="cockpit.js"></script>
+</body>
+</html>
