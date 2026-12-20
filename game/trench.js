@@ -1,143 +1,249 @@
-// Each bay has an exit hazard and an optional fast line to the next valve.
+// The layout is immutable across flights. Each fixture owns its fixed GPU
+// geometry. Only the fan blades and crystals go through the moving mesh.
+const cannon = { range: 52, reload: .38, trail: .16 }
+const paintMark = 0xfff4d8
+
+class Fixture {
+  constructor(kind, center, halfWidth, halfHeight) {
+    this.kind = kind
+    this.center = center
+    this.x = center[0]
+    this.y = center[1]
+    this.z = center[2]
+    this.bounds = [halfWidth, halfHeight]
+  }
+  build() {
+    if (!this.fixed) return
+    this.model = new Mesh()
+    this.fixed(this.model)
+    this.model.upload()
+  }
+  contains(ship) {
+    const [across, above] = this.bounds
+    return Math.abs(ship.x - this.x) < across && Math.abs(ship.y - this.y) < above
+  }
+  contact(ship, run) {
+    if (run.hit) return
+    run.hit = true
+    collide(ship)
+  }
+}
+
+class Gantry extends Fixture {
+  constructor(z, height, thickness) {
+    super('beam', [0, height, z], 13, thickness / 2)
+  }
+  fixed(mesh) {
+    const {y, z} = this
+    mesh.box(...this.center, 27, this.bounds[1] * 2, 1.6, dark, silver, steel, .065)
+    const stripe = [[0,-.53], [.87,-.53], [1.47,.53], [.6,.53]]
+    for (const side of [-1, 1]) {
+      mesh.box(12 * side, 6, z, 1.4, 12, 2, steel, silver, dark, .06)
+      for (let column = 0; column < 8; column++) {
+        mesh.face(stripe.map(([dx,dy]) => [side * (column * 1.6 + dx), y + dy, z - .82]), yellow)
+      }
+      mesh.box(9 * side, y - .8, z - .92, 3, .22, .3, 0xff381c)
+    }
+  }
+}
+
+class PressureJet extends Fixture {
+  constructor(x, z) {
+    super('steam', [x, 4, z], 2, 4)
+  }
+  fixed(mesh) {
+    mesh.box(this.x, .42, this.z, 4.4, .9, 4, dark, silver, ink, .05)
+  }
+  overlay([u,v,scale], ship) {
+    for (let puff = 0; puff < 22; puff++) {
+      const age = (puff / 22 + ship.t * .92) % 1
+      const drift = sin(puff * 72) * scale * age
+      const size = scale * (.48 + age * 1.37)
+      hud.beginPath()
+      hud.arc(u + drift, v + scale * (3 - 7 * age), size, 0, 2 * PI)
+      hud.fillStyle = age < .22 ? '#ffb657bc' : '#e9f8ffba'
+      hud.fill()
+    }
+  }
+}
+
+class FracturedWall extends Fixture {
+  constructor(x, z) {
+    super('crack', [x, 3.4, z], 4, 3.4)
+  }
+  targetable(ship) {
+    const depth = this.z - ship.z
+    return depth > 0 && depth < cannon.range && this.contains(ship)
+  }
+  fixed(mesh) {
+    const [w,h] = this.bounds
+    const {x,y,z} = this
+    mesh.box(x,y,z, 2*w,2*h,.8, 0xc5492a,orange,dark,.09)
+    for (const sign of [-1, 1]) {
+      const joint = [x + .7 * sign, y, z - .5]
+      mesh.box(x + sign*w,y,z, .37,2*h,.97, ink)
+      mesh.box(x,y + sign*h,z, 2*w,.38,.97, ink)
+      mesh.line([x - sign*3, y - 3, z - .5], joint, ink, .2)
+      mesh.line(joint, [x + sign*2, y + 3, z - .5], paintMark, .13)
+    }
+  }
+  overlay([u,v,scale], ship, run) {
+    if (!run.spent) {
+      type(this.targetable(ship) ? 'FIRE!' : 'CRACKED', u, v, 18, white, 'center', 5)
+      return
+    }
+    const age = ship.t - run.brokenAt
+    if (age >= .48) return
+    for (let shard = 0; shard < 25; shard++) {
+      const radius = age * scale * (9 + noise(shard) * 14)
+      const dx = radius * cos(shard), dy = radius * sin(shard)
+      path([[u+dx,v+dy],[u+1.2*dx,v+1.2*dy]], shard % 2 ? gold : white, 4)
+    }
+  }
+}
+
+class Turbine extends Fixture {
+  constructor(x, z) {
+    super('fan', [x, 5.2, z], 5, 5)
+  }
+  phase(ship) {
+    return this.z + ship.t * (hard ? 2.75 : 1.75)
+  }
+  contains(ship) {
+    // Undo the visual rotation. In blade coordinates the two axes
+    // already run along the arms of the rotor.
+    const x = ship.x - this.x, y = ship.y - this.y
+    const distance = Math.hypot(x, y)
+    if (distance >= 5.5) return false
+    if (distance < 1.45) return true
+    const angle = this.phase(ship)
+    const along = x * cos(angle) + y * sin(angle)
+    const across = y * cos(angle) - x * sin(angle)
+    return Math.min(Math.abs(along), Math.abs(across)) < 1.12
+  }
+  fixed(mesh) {
+    const point = (index, radius, depth = 0) => {
+      const theta = index * PI / 12
+      return [this.x + cos(theta)*radius, this.y + sin(theta)*radius, this.z + depth]
+    }
+    for (let facet = 0; facet < 24; facet++) {
+      const next = facet + 1
+      const a = point(facet, 5), b = point(next, 5)
+      mesh.face([a,b,point(next,5.45),point(facet,5.45)], facet % 2 ? yellow : ink, .03)
+      mesh.face([point(facet,5,1),point(next,5,1),b,a], steel)
+    }
+    mesh.box(...this.center, .99,1,1.2, yellow,orange,steel,.05)
+  }
+  animate(mesh, ship) {
+    const start = this.phase(ship)
+    for (let arm = 0; arm < 4; arm++) {
+      const angle = start + arm * PI / 2
+      const c = cos(angle), s = sin(angle)
+      const transform = ([r,w]) => [this.x + r*c - w*s, this.y + r*s + w*c, this.z + .18]
+      mesh.face(Turbine.foil.map(transform), 0xef5027, .075)
+      mesh.face(Turbine.tip.map(transform), paintMark, .03)
+    }
+  }
+  static foil = [[.5,-.26],[4.84,-.95],[4.8,.6],[.5,.35]]
+  static tip = [[3.65,-.73],[4.15,-.81],[4.15,.5],[3.65,.49]]
+}
+
+class EnergyCell extends Fixture {
+  constructor(x,z) {
+    super('cell', [x,3.2,z], 1.85, 1.65)
+  }
+  contact(ship, run) {
+    run.spent = true
+    ship.cells += 1
+    ship.burst = Math.max(1.25, ship.burst)
+    ship.notice = 1.15
+    ship.message = 'ENERGY CELL  /  BURST'
+    tone(600, 1300, .24)
+  }
+  animate(mesh, ship) {
+    const {x,y,z} = this
+    const corners = Array.from({length:5}, (_,i) => {
+      const phase = ship.t * 3 + i * PI / 2
+      return [x + 1.14*sin(phase), y, z + 1.14*cos(phase)]
+    })
+    for (let edge = 1; edge < corners.length; edge++) {
+      const base = [corners[edge - 1], corners[edge]]
+      mesh.face([...base,[x,y-1.63,z]], 0x00bbed, .048)
+      mesh.face([...base,[x,y+1.63,z]], ice, .048)
+    }
+  }
+  overlay([u,v,scale], ship, run) {
+    if (!run.spent) glow(u, v, scale * 2.5, '#00ffff9c')
+  }
+}
+
+function buildBay({x,z}, index) {
+  const side = Math.sign(x)
+  const bay = [new Gantry(z + 31, 8 + index%2, 2.2)]
+  if (index >= 1) bay.push(new PressureJet(side * 8, z + 44))
+  if (index === 1 || index >= 3) bay.push(new FracturedWall(side * -5, z + 58))
+  if (index !== 2) bay.push(new EnergyCell(side * -6, z + 70))
+  if (index >= 2) bay.push(new Turbine(side * 4.8, z + 78))
+  if (index >= 4) bay.push(new Gantry(z + 89, 6.8, 1.56))
+  return bay
+}
+const equipment = valves.flatMap(buildBay)
+for (const item of equipment) item.build()
+
 function obstacles() {
-  const list=[]
-  function place(kind,x,y,z,w,h) {
-    list.push({kind,x,y,z,w,h,spent:false})
+  return equipment.map(fixture => ({
+    fixture, z:fixture.z, kind:fixture.kind, spent:false, hit:false
+  }))
+}
+
+function sight(run, ship) {
+  return run.fixture.contains(ship)
+}
+
+function fire(ship) {
+  if (ship.state !== 'flying' || ship.cooldown > 0) return
+  const wall = ship.objects.find(run => !run.spent && run.fixture.targetable?.(ship))
+  ship.shot = cannon.trail
+  ship.cooldown = cannon.reload
+  ship.aim = wall?.fixture.center ?? [ship.x, ship.y, ship.z + cannon.range]
+  if (wall) {
+    wall.spent = true
+    wall.brokenAt = ship.t
+    ship.broken += 1
   }
-  for(let i=0;i<6;i++) {
-    const {x,z}=valves[i]
-    const side=Math.sign(x)
-    place('beam',0,8+(i%2),z+31,13,1.1)
-    if(i>0) place('steam',8*side,4,z+44,2,4)
-    if(i>=2) place('fan',side*4.8,5.2,z+78,5,5)
-    if(i===1 || i>=3) place('crack',-side*5,3.4,z+58,4,3.4)
-    if(i!==2) place('cell',-side*6,3.2,z+70,1.85,1.65)
-    if(i>=4) place('beam',0,6.8,z+89,13,.78)
-  }
-  return list
+  tone(wall ? 230 : 620, 65, .14)
 }
-const rotorAngle=(o,f)=>o.z+f.t*(hard?2.75:1.75)
-function inBlade(o,f) {
-  const dx=f.x-o.x,dy=f.y-o.y
-  const r=Math.hypot(dx,dy)
-  const a=Math.atan2(dy,dx)-rotorAngle(o,f)
-  return r<5.5 && (r<1.45 || Math.min(Math.abs(sin(a)),Math.abs(cos(a)))*r<1.12)
-}
-function sight(o,f) {
-  return Math.abs(o.x-f.x)<o.w && Math.abs(o.y-f.y)<o.h
-}
-function fire(f) {
-  if(f.cooldown>0||f.state!=='flying') return
-  f.cooldown=.38
-  f.shot=.16
-  const hit=f.objects.find(o=>o.kind==='crack'&&!o.spent&&o.z>f.z&&o.z-f.z<52&&sight(o,f))
-  f.aim=hit?[hit.x,hit.y,hit.z]:[f.x,f.y,f.z+52]
-  if(hit) {
-    hit.spent=true
-    hit.shatter=f.t
-    f.broken++
-  }
-  tone(hit?230:620,65,.14)
-}
-function interact(f) {
-  if(keys.has('Space')) fire(f)
-  for(const o of f.objects) {
-    if(o.spent||Math.abs(o.z-f.z)>1.2) continue
-    if(o.kind==='fan'?!inBlade(o,f):!sight(o,f)) continue
-    if(o.kind==='cell') {
-      o.spent=true
-      f.cells++
-      f.burst=Math.max(f.burst,1.25)
-      f.message='ENERGY CELL  /  BURST'
-      f.notice=1.15
-      tone(600,1300,.24)
-    } else if(!o.hit) {
-      o.hit=true
-      collide(f)
-    }
+
+function interact(ship) {
+  if (keys.has('Space')) fire(ship)
+  for (const run of ship.objects) {
+    if (run.z > ship.z + 1.2) break
+    if (run.spent || run.hit || run.z < ship.z - 1.2) continue
+    if (sight(run, ship)) run.fixture.contact(ship, run)
   }
 }
 
-function rotor(m,o,f) {
-  const {x,y,z}=o
-  const point=(a,r,d=0)=>[x+cos(a)*r,y+sin(a)*r,z+d]
-  for(let i=0;i<24;i++) {
-    const a=i*PI/12,b=a+PI/12
-    m.face([point(a,5),point(b,5),point(b,5.45),point(a,5.45)],i%2?yellow:ink,.03)
-    m.face([point(a,5,1),point(b,5,1),point(b,5),point(a,5)],steel)
-  }
-  for(let i=0;i<4;i++) {
-    const a=rotorAngle(o,f)+i*PI/2
-    const blade=(r,w)=>[x+r*cos(a)-w*sin(a),y+r*sin(a)+w*cos(a),z+.18]
-    m.face([blade(.5,-.26),blade(4.84,-.95),blade(4.8,.6),blade(.5,.35)],0xef5027,.075)
-    m.face([blade(3.65,-.73),blade(4.15,-.81),blade(4.15,.5),blade(3.65,.49)],whitePaint,.03)
-  }
-  m.box(x,y,z,.99,1,1.2,yellow,orange,steel,.05)
-}
-const whitePaint=0xfff4d8
-function machinery(m,f) {
-  for(const o of f.objects) {
-    const {kind,x,y,z,w,h}=o
-    if(z-f.z>142||z<f.z-1.3||o.spent) continue
-    if(kind==='beam') {
-      m.box(0,y,z,27,h*2,1.6,dark,silver,steel,.065)
-      for(let s of [-1,1]) {
-        m.box(12*s,6,z,1.4,12,2,steel,silver,dark,.06)
-        for(let j=0;j<8;j++) {
-          const u=j*1.6*s
-          m.face([[u,y-.53,z-.82],[u+s*.87,y-.53,z-.82],
-            [u+s*1.47,y+.53,z-.82],[u+s*.6,y+.53,z-.82]],yellow)
-        }
-        m.box(9*s,y-.8,z-.92,3,.22,.3,0xff381c)
-      }
-    }
-    if(kind==='crack') {
-      m.box(x,y,z,w*2,h*2,.8,0xc5492a,orange,dark,.09)
-      for(let i of [-1,1]) {
-        m.box(x+w*i,y,z,.37,2*h,.97,ink)
-        m.box(x,y+h*i,z,2*w,.38,.97,ink)
-        m.line([x-3*i,y-3,z-.5],[x+.7*i,y,z-.5],ink,.2)
-        m.line([x+.7*i,y,z-.5],[x+i*2,y+3,z-.5],whitePaint,.13)
-      }
-    }
-    if(kind==='steam') m.box(x,.42,z,4.4,.9,4,dark,silver,ink,.05)
-    if(kind==='fan') rotor(m,o,f)
-    if(kind==='cell') {
-      const a=f.t*3
-      const rim=i=>[x+1.14*sin(a+i*PI/2),y,z+1.14*cos(a+i*PI/2)]
-      for(let j=0;j<4;j++) for(const s of [-1,1])
-        m.face([rim(j),rim(j+1),[x,y+1.63*s,z]],s>0?ice:0x00bbed,.048)
-    }
+function machinery(mesh, ship) {
+  for (const run of ship.objects) {
+    if (run.z > ship.z + 142) break
+    if (run.spent || run.z < ship.z - 1.3) continue
+    run.fixture.model?.draw()
+    run.fixture.animate?.(mesh, ship)
   }
 }
 
-function effects(f) {
-  if(f.shot) for(const s of [-1,1]) {
-    const line=[project(aircraftPoint(f,[2.8*s,0,-.67])),project(f.aim)]
-    path(line,'#ff6421',5)
-    path(line,white,2)
+function effects(ship) {
+  if (ship.shot > 0) {
+    const target = project(ship.aim)
+    for (const wing of [-2.8, 2.8]) {
+      const muzzle = project(aircraftPoint(ship, [wing,0,-.67]))
+      path([muzzle,target], '#ff6421', 5)
+      path([muzzle,target], white, 2)
+    }
   }
-  for(const o of f.objects) {
-    const dz=o.z-f.z
-    if(dz<1||dz>69) continue
-    const [x,y,r]=project([o.x,o.y,o.z])
-    if(o.shatter && f.t-o.shatter<.48) {
-      for(let i=0;i<25;i++) {
-        const d=(f.t-o.shatter)*r*(9+noise(i)*14)
-        path([[x+d*cos(i),y+d*sin(i)],[x+1.2*d*cos(i),y+1.2*d*sin(i)]],i%2?gold:white,4)
-      }
-    }
-    if(o.spent) continue
-    if(o.kind==='steam') {
-      for(let i=0;i<22;i++) {
-        const t=(i/22+f.t*.92)%1
-        hud.fillStyle=t<.22?'#ffb657bc':'#e9f8ffba'
-        hud.beginPath()
-        hud.arc(x+sin(i*72)*r*t,y+r*(3-7*t),r*(.48+t*1.37),0,2*PI)
-        hud.fill()
-      }
-    }
-    if(o.kind==='crack') type(sight(o,f)&&dz<52?'FIRE!':'CRACKED',x,y,18,white,'center',5)
-    if(o.kind==='cell') glow(x,y,2.5*r,'#00ffff9c')
+  for (const run of ship.objects) {
+    if (run.z > ship.z + 69) break
+    if (run.z < ship.z + 1 || !run.fixture.overlay) continue
+    run.fixture.overlay(project(run.fixture.center), ship, run)
   }
 }

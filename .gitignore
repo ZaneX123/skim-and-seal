@@ -6,3 +6,6 @@
 !/main.ts
 !/LICENSE
 !/README.md
+!/.makefun/
+/.makefun/*
+!/.makefun/owner.json

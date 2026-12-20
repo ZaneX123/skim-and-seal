@@ -1,138 +1,225 @@
-const button=id=>document.getElementById(id)
-const touchMode=matchMedia('(pointer:coarse)').matches || navigator.maxTouchPoints>0
-const mode=()=>hard?'HARD':'EASY'
-function saved(key,value) {
-  try {
-    if(value!==undefined) localStorage.setItem('skim-seal-'+key,String(value))
-    return Number(localStorage.getItem('skim-seal-'+key))||0
-  } catch {return 0}
+// Screen changes, flight input and the instrument panel share a single
+// command table, so all control methods use the same state transitions.
+const ui = Object.fromEntries(
+  Array.from(document.querySelectorAll('main [id]'), node => [node.id, node])
+)
+const touchMode = navigator.maxTouchPoints > 0 || matchMedia('(pointer:coarse)').matches
+const mode = () => hard ? 'HARD' : 'EASY'
+
+const preferences = {
+  read(name) {
+    try {
+      const result = Number(localStorage.getItem('skim-seal-' + name))
+      if (Number.isFinite(result) && result > 0) return result
+    } catch { /* A file URL may lack access to browser storage. */ }
+    return 0
+  },
+  write(name, value) {
+    try {
+      localStorage.setItem('skim-seal-' + name, String(value))
+    } catch { /* Records still last for the rest of this visit. */ }
+  }
 }
-const records={HARD:saved('HARD'),EASY:saved('EASY')}
-const bestLabel=()=>mode()+' BEST   '+(records[mode()]?records[mode()].toFixed(2)+'s':'—')
-let audio, muted=!!saved('quiet')
-function tone(from,to,seconds) {
-  if(muted||!window.AudioContext) return
-  audio??=new AudioContext()
-  const osc=audio.createOscillator(), gain=audio.createGain(), t=audio.currentTime
-  osc.type='triangle'
-  osc.frequency.setValueAtTime(from,t)
-  osc.frequency.exponentialRampToValueAtTime(to,t+seconds)
-  gain.gain.setValueAtTime(.15,t)
-  gain.gain.exponentialRampToValueAtTime(.001,t+seconds)
-  osc.connect(gain).connect(audio.destination)
-  osc.start()
-  osc.stop(t+seconds)
+const records = Object.fromEntries(['EASY','HARD'].map(key => [key, preferences.read(key)]))
+function bestLabel() {
+  const record = records[mode()]
+  return mode() + ' BEST   ' + (record ? record.toFixed(2) + 's' : '—')
 }
+
+let muted = Boolean(preferences.read('quiet'))
+let mixer
+function tone(startHz, endHz, duration) {
+  if (muted || !window.AudioContext) return
+  if (!mixer) {
+    const context = new AudioContext()
+    const output = context.createGain()
+    output.connect(context.destination)
+    mixer = {context, output}
+  }
+  const {context, output} = mixer
+  const now = context.currentTime
+  const stop = now + duration
+  const voice = context.createOscillator()
+  const level = context.createGain()
+  voice.type = 'triangle'
+  for (const [control, from, to] of [[voice.frequency,startHz,endHz],[level.gain,.15,.001]]) {
+    control.setValueAtTime(from, now)
+    control.exponentialRampToValueAtTime(to, stop)
+  }
+  voice.connect(level).connect(output)
+  voice.start(now)
+  voice.stop(stop)
+}
+
+function settle(ship) {
+  const category = mode()
+  const won = ship.state === 'clear'
+  if (won && (!records[category] || ship.t < records[category])) {
+    records[category] = ship.t
+    preferences.write(category, ship.t)
+  }
+  if (won) tone(320, 1280, .65)
+  else tone(230, 40, .7)
+  syncControls()
+}
+
+// A key and a finger may both hold a direction. Releasing either source
+// must leave the action down until its last owner releases it.
+const held = new Map()
+function release(source) {
+  const code = held.get(source)
+  if (!held.delete(source)) return
+  for (const other of held.values()) if (other === code) return
+  keys.delete(code)
+}
+function hold(source, code) {
+  if (flight.state !== 'flying') return
+  release(source)
+  held.set(source, code)
+  keys.add(code)
+  if (code === 'Space') fire(flight)
+}
+
 function syncControls() {
-  const state=flight.state
-  for(const id of ['easy','hard','start']) button(id).hidden=state!=='ready'
-  button('touch').hidden=!touchMode||state!=='flying'
-  replay.hidden=button('menu').hidden=['ready','flying'].includes(state)
-  button('pause').disabled=!['paused','flying'].includes(state)
-}
-function settle(f) {
-  if(f.state==='clear') {
-    if(!records[mode()]||f.t<records[mode()]) {
-      records[mode()]=f.t
-      saved(mode(),f.t)
-    }
-    tone(320,1280,.65)
-  } else tone(230,40,.7)
-  syncControls()
-}
-function pause() {
-  if(!['flying','paused'].includes(flight.state)) return
+  const ready = flight.state === 'ready'
+  const active = flight.state === 'flying'
+  const paused = flight.state === 'paused'
+  const visible = {
+    easy:ready, hard:ready, start:ready, touch:active && touchMode,
+    replay:!ready && !active, menu:!ready && !active
+  }
+  for (const [id, show] of Object.entries(visible)) ui[id].hidden = !show
+  ui.pause.disabled = !active && !paused
+  ui.replay.setAttribute('aria-label', paused ? 'Resume flight' : 'Fly again')
+  ui.easy.setAttribute('aria-pressed', String(!hard))
+  ui.hard.setAttribute('aria-pressed', String(hard))
+  ui.mute.setAttribute('aria-pressed', String(muted))
+  held.clear()
   keys.clear()
-  flight.state=flight.state==='paused'?'flying':'paused'
-  lastTime=performance.now()
+}
+
+function togglePause() {
+  const next = {paused:'flying', flying:'paused'}[flight.state]
+  if (!next) return
+  flight.state = next
   syncControls()
+  lastTime = performance.now()
   render()
 }
-function launch() {
-  reset()
-  tone(190,500,.22)
+function startRun() {
+  reset('flying')
+  tone(190, 500, .22)
 }
-button('easy').onclick=()=>{hard=false;reset('ready')}
-button('hard').onclick=()=>{hard=true;reset('ready')}
-restart.onclick=button('start').onclick=launch
-button('pause').onclick=pause
-button('menu').onclick=()=>reset('ready')
-replay.onclick=()=>flight.state==='paused'?pause():launch()
-button('mute').onclick=()=>{
-  muted=!muted
-  saved('quiet',Number(muted))
-  if(audio) muted?audio.suspend():audio.resume()
-  render()
+function selectMode(useHard) {
+  hard = useHard
+  reset('ready')
 }
-window.addEventListener('keydown',e=>{
-  if(e.code.startsWith('Arrow')||['Space','Enter'].includes(e.code)) e.preventDefault()
-  if(e.repeat) return
-  if(e.code==='KeyR') return launch()
-  if(e.code==='KeyM') return button('mute').click()
-  if(['Escape','KeyP'].includes(e.code)) return pause()
-  if(e.code==='Enter') {
-    if(flight.state==='paused') pause()
-    else if(flight.state!=='flying') launch()
-    return
+const commands = {
+  easy: () => selectMode(false),
+  hard: () => selectMode(true),
+  start: startRun,
+  restart: startRun,
+  pause: togglePause,
+  menu: () => selectMode(hard),
+  replay() {
+    if (flight.state === 'paused') togglePause()
+    else if (flight.state !== 'flying') startRun()
+  },
+  mute() {
+    muted = !muted
+    preferences.write('quiet', +muted)
+    if (mixer) mixer.output.gain.value = muted ? 0 : 1
+    ui.mute.setAttribute('aria-pressed', String(muted))
+    render()
   }
-  if(flight.state==='flying') {
-    keys.add(e.code)
-    if(e.code==='Space') fire(flight)
-  }
+}
+for (const [name, act] of Object.entries(commands)) ui[name].addEventListener('click', act)
+
+const shortcuts = {KeyP:'pause', Escape:'pause', Enter:'replay', KeyR:'restart', KeyM:'mute'}
+const steering = new Set(['KeyA','KeyD','KeyW','KeyS','ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Space'])
+window.addEventListener('keydown', event => {
+  const {code, ctrlKey, altKey, metaKey, repeat} = event
+  if (ctrlKey || altKey || metaKey) return
+  const action = shortcuts[code]
+  if (!action && !steering.has(code)) return
+  event.preventDefault()
+  if (repeat) return
+  if (action) commands[action]()
+  else hold(code, code)
 })
-window.addEventListener('keyup',e=>keys.delete(e.code))
-window.addEventListener('blur',()=>{if(flight.state==='flying')pause()})
-document.addEventListener('visibilitychange',()=>{
-  if(document.hidden&&flight.state==='flying') pause()
-})
-button('overlay').onpointerdown=e=>{if(e.button===0) fire(flight)}
-for(const [code,label,left] of [['KeyA','←',2],['KeyD','→',13],['Space','FIRE',63],['KeyW','↑',76],['KeyS','↓',87]]) {
-  const control=document.createElement('button')
-  control.textContent=label
-  control.style.left=left+'%'
-  control.onpointerdown=e=>{
-    control.setPointerCapture(e.pointerId)
-    keys.add(code)
-    if(code==='Space') fire(flight)
-  }
-  control.onlostpointercapture=()=>keys.delete(code)
-  button('touch').append(control)
+window.addEventListener('keyup', event => release(event.code))
+function leaveWindow() {
+  if (flight.state === 'flying') togglePause()
 }
-function instruments(f) {
-  for(const [x,label] of [[568,muted?'OFF  M':'SFX  M'],[634,f.state==='paused'?'▶  P':'Ⅱ  P'],[696,'↻  R']]) {
-    plate(x,16,58,30)
-    type(label,x+29,32,16)
+window.addEventListener('blur', leaveWindow)
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) leaveWindow()
+})
+ui.overlay.addEventListener('pointerdown', event => {
+  if (event.button === 0) fire(flight)
+})
+
+function touchButton(code, text, offset, label) {
+  const key = document.createElement('button')
+  key.style.left = offset + '%'
+  key.setAttribute('aria-label', label)
+  key.textContent = text
+  key.addEventListener('pointerdown', event => {
+    key.setPointerCapture(event.pointerId)
+    hold(event.pointerId, code)
+  })
+  for (const end of ['pointercancel','lostpointercapture','pointerup']) {
+    key.addEventListener(end, event => release(event.pointerId))
   }
-  const d=Math.min(f.z/gateZ,1)
-  plate(17,58,162,9)
-  hud.fillStyle=cyan
-  hud.fillRect(22,60,151*d,5)
-  type(Math.floor(f.z*4)+' / '+gateZ*4+' M',20,81,14,white,'left',3)
-  type(f.sealed+'/6',173,81,15,cyan,'right',3)
-  hud.save()
-  if(touchMode) hud.translate(158,0)
-  const y=445
-  plate(143,y-19,155,36)
-  type('ALT '+Math.round(f.y*4)+' M',182,y+1,16)
-  const heading=(360+Math.round(Math.atan2(f.vx,f.speed)*180/PI))%360
-  type('HDG '+String(heading).padStart(3,'0')+'°',255,y+1,16,gold)
-  hud.restore()
-  if(!touchMode && f.state==='flying') {
-    plate(312,430,153,31)
-    type('SPACE / CLICK   FIRE',389,447,15,f.cooldown?gold:white)
+  ui.touch.appendChild(key)
+}
+touchButton('KeyA', '←', 2, 'Bank left')
+touchButton('KeyD', '→', 13, 'Bank right')
+touchButton('Space', 'FIRE', 63, 'Fire')
+touchButton('KeyW', '↑', 76, 'Climb')
+touchButton('KeyS', '↓', 87, 'Dive')
+
+function dashboardButton(left, top, w, h, label, size, fill = black, text = white) {
+  plate(left, top, w, h, fill)
+  const baseline = top + Math.floor(h / 2) + (h === 31 ? 2 : 1)
+  type(label, left + Math.ceil(w / 2), baseline, size, text)
+}
+function instruments(ship) {
+  dashboardButton(568,16,58,30, muted ? 'OFF  M' : 'SFX  M',16)
+  dashboardButton(634,16,58,30, ship.state === 'paused' ? '▶  P' : 'Ⅱ  P',16)
+  dashboardButton(696,16,58,30,'↻  R',16)
+  const meters = Math.floor(ship.z * 4)
+  const progress = Math.min(1, ship.z / gateZ)
+  plate(17, 58, 162, 9)
+  hud.fillStyle = cyan
+  hud.fillRect(22, 60, 151 * progress, 5)
+  type([meters,gateZ*4].join(' / ') + ' M',20,81,14,white,'left',3)
+  type([ship.sealed,valves.length].join('/'),173,81,15,cyan,'right',3)
+
+  const origin = touchMode ? 301 : 143
+  const degrees = Math.round(Math.atan2(ship.vx, ship.speed) * 180 / PI)
+  const bearing = String((degrees + 360) % 360).padStart(3,'0')
+  plate(origin, 426, 155, 36)
+  type('ALT ' + Math.round(4 * ship.y) + ' M', origin + 39, 446, 16)
+  type('HDG ' + bearing + '°', origin + 112, 446, 16, gold)
+  if (ship.state === 'flying' && !touchMode) {
+    dashboardButton(312,430,153,31,'SPACE / CLICK   FIRE',15,black,ship.cooldown ? gold : white)
   }
 }
 function launchPanel() {
-  plate(483,276,258,175)
-  type('BEAT THE MELTDOWN',612,297,21,gold)
-  type('SKIM VALVES   /   SHOOT CRACKS',612,317,14)
-  for(const [x,active,name] of [[507,!hard,'EASY'],[616,hard,'HARD']]) {
-    plate(x,331,104,33,active?cyan:'#344357')
-    type(name,x+52,348,18,active?black:white)
-  }
-  plate(507,375,213,43,gold)
-  type('LAUNCH   ↵',614,397,24,black)
-  type(bestLabel(),612,435,14)
+  const center = 612
+  plate(center - 129, 276, 258, 175)
+  type('BEAT THE MELTDOWN',center,297,21,gold)
+  type('SKIM VALVES   /   SHOOT CRACKS',center,317,14)
+  const choices = ['EASY','HARD']
+  choices.forEach((name, index) => {
+    const selected = mode() === name
+    const colors = selected ? [cyan,black] : ['#344357',white]
+    dashboardButton(507 + index * 109,331,104,33,name,18,...colors)
+  })
+  dashboardButton(507,375,213,43,'LAUNCH   ↵',24,gold,black)
+  type(bestLabel(), center, 435, 14)
 }
+
 reset('ready')
 requestAnimationFrame(frame)
